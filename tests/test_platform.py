@@ -161,3 +161,92 @@ def test_quartz_keyboard_posts_to_the_destination_process(monkeypatch) -> None: 
     keyboard.set_target_process(None)  # owner unknown: system input stream
     keyboard.send(KeyAction(ActionKind.CHAR, "a"))
     assert calls == [("tap", 0), ("tap", 0)]
+
+
+class _OverlapDetectingDisplay:
+    """A stand-in X connection that records whether two requests were ever in flight at once.
+
+    python-xlib does not lock a connection unless ``Xlib.threaded`` is imported, so concurrent
+    requests can mix up replies and block the caller forever; the tracker must serialise them.
+    """
+
+    def __init__(self) -> None:
+        import threading
+
+        self._guard = threading.Lock()
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self.requests = 0
+
+    def request(self, result: object = None) -> object:
+        import time
+
+        with self._guard:
+            self.in_flight += 1
+            self.requests += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        time.sleep(0.001)  # a round trip to the X server
+        with self._guard:
+            self.in_flight -= 1
+        return result
+
+    # The parts of python-xlib's Display that X11FocusTracker uses.
+    def screen(self) -> object:
+        return _FakeWindow(self, 1)
+
+    def intern_atom(self, name: str) -> int:
+        return len(name)
+
+    def get_input_focus(self) -> object:
+        from types import SimpleNamespace
+
+        return self.request(SimpleNamespace(focus=SimpleNamespace(id=7)))
+
+    def create_resource_object(self, kind: str, handle: int) -> object:
+        return _FakeWindow(self, handle)
+
+
+class _FakeWindow:
+    def __init__(self, display: _OverlapDetectingDisplay, handle: int) -> None:
+        from types import SimpleNamespace
+
+        self._display = display
+        self.id = handle
+        self.root = SimpleNamespace(id=1)
+
+    def get_full_property(self, atom: int, kind: int) -> object:
+        return self._display.request(None)
+
+    def query_tree(self) -> object:
+        from types import SimpleNamespace
+
+        return self._display.request(SimpleNamespace(parent=SimpleNamespace(id=1)))
+
+    def get_wm_name(self) -> object:
+        return self._display.request("Window")
+
+
+def test_x11_focus_tracker_never_sends_concurrent_requests(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """The typing worker and another thread may share one tracker (the integration tests do)."""
+    import threading
+
+    from autotype_express.platform import x11
+
+    fake = _OverlapDetectingDisplay()
+    monkeypatch.setattr(x11, "_open_display", lambda: fake)
+    tracker = x11.X11FocusTracker()
+    tracker._root = _FakeWindow(fake, 1)
+
+    def hammer() -> None:
+        for _ in range(40):
+            assert tracker.foreground() == 7
+            assert tracker.is_own_window(7) is False
+            assert tracker.title(7) == "Window"
+
+    threads = [threading.Thread(target=hammer) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert fake.requests > 0
+    assert fake.max_in_flight == 1
