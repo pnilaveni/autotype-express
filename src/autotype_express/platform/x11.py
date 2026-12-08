@@ -177,7 +177,16 @@ class XTestKeyboard:
 
 # ---------------------------------------------------------------------------------- focus
 class X11FocusTracker:
+    """Reports the active window over its own X connection.
+
+    python-xlib does not lock a display connection unless ``Xlib.threaded`` is imported, so two
+    threads sending requests at once can mix up the request/reply sequence and block a caller
+    forever. Every request made here holds ``self._lock``, so one tracker can be shared between
+    the typing worker and another thread.
+    """
+
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._d = _open_display()
         self._root = self._d.screen().root
         self._pid = os.getpid()
@@ -192,10 +201,11 @@ class X11FocusTracker:
 
     def foreground(self) -> int | None:
         try:
-            prop = self._root.get_full_property(self._active, 0)
-            if prop is not None and prop.value and prop.value[0]:
-                return int(prop.value[0])
-            focus = self._d.get_input_focus().focus
+            with self._lock:
+                prop = self._root.get_full_property(self._active, 0)
+                if prop is not None and prop.value and prop.value[0]:
+                    return int(prop.value[0])
+                focus = self._d.get_input_focus().focus
             return int(focus.id) if hasattr(focus, "id") and focus.id > 1 else None
         except Exception:
             log.debug("Could not read the active window", exc_info=True)
@@ -217,7 +227,8 @@ class X11FocusTracker:
         if not handle:
             return False
         try:
-            return self._toplevel_pid(handle) == self._pid
+            with self._lock:
+                return self._toplevel_pid(handle) == self._pid
         except Exception:
             return False
 
@@ -225,12 +236,15 @@ class X11FocusTracker:
         if not handle:
             return ""
         try:
-            window = self._window(handle)
-            prop = window.get_full_property(self._net_name, self._utf8)
-            if prop is not None and prop.value:
-                value = prop.value
-                return value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
-            return str(window.get_wm_name() or "")
+            with self._lock:
+                window = self._window(handle)
+                prop = window.get_full_property(self._net_name, self._utf8)
+                if prop is not None and prop.value:
+                    value = prop.value
+                    return (
+                        value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
+                    )
+                return str(window.get_wm_name() or "")
         except Exception:
             return ""
 
