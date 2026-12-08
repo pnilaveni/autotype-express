@@ -1,0 +1,16 @@
+#!/bin/sh
+# Check every commit about to be pushed (see CONTRIBUTING.md).
+PY=$(command -v python3 || command -v python)
+SCRIPT="$(git rev-parse --show-toplevel)/scripts/check_commit_identity.py"
+zero=0000000000000000000000000000000000000000
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue
+  case "$local_ref" in
+    refs/tags/*) "$PY" "$SCRIPT" --tag "${local_ref#refs/tags/}" || exit 1; continue ;;
+  esac
+  if [ "$remote_sha" = "$zero" ]; then
+    "$PY" "$SCRIPT" --range "$local_sha" || exit 1
+  else
+    "$PY" "$SCRIPT" --range "$remote_sha..$local_sha" || exit 1
+  fi
+done

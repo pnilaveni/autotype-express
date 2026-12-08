@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuse to commit unless Git is configured with the maintainer identity (see CONTRIBUTING.md).
+PY=$(command -v python3 || command -v python)
+exec "$PY" "$(git rev-parse --show-toplevel)/scripts/check_commit_identity.py" --current-identity

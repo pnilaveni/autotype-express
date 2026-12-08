@@ -1,0 +1,497 @@
+name: Release
+
+# Publishing a release: see docs/RELEASING.md. In short: update _meta.__version__ and the dated
+# CHANGELOG.md section on main, then push an annotated tag made with the maintainer identity:
+#   git tag -a v2.2.0 -m "AutoType Express 2.2.0" && git push origin v2.2.0
+#
+# Each platform is built natively on its own runner; the publish job collects the files, writes
+# one SHA256SUMS.txt, attests provenance and creates the GitHub Release.
+#
+# Signing (Settings > Secrets and variables > Actions; secrets live in the `release` environment).
+# Set the repository variable REQUIRE_SIGNING=true to make the release fail instead of publishing
+# anything unsigned. See docs/RELEASING.md for how to obtain each item.
+#   Windows (Microsoft Artifact Signing)
+#     Variables: SIGNING_ENDPOINT, SIGNING_ACCOUNT, SIGNING_PROFILE
+#     Secrets:   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
+#   Microsoft Store package (MSIX, signed by the Store; not attached to the GitHub release)
+#     Variables: MSIX_IDENTITY_NAME, MSIX_PUBLISHER, MSIX_PUBLISHER_DISPLAY_NAME
+#   macOS (Developer ID + notarization + stapling of the app and the DMG)
+#     Variables: MACOS_SIGNING_IDENTITY   e.g. "Developer ID Application: Name (TEAMID)"
+#     Secrets:   MACOS_CERTIFICATE_P12 (base64), MACOS_CERTIFICATE_PASSWORD, and either
+#                APPLE_API_KEY_P8 (base64 of the .p8), APPLE_API_KEY_ID, APPLE_API_ISSUER_ID
+#                (App Store Connect API key, preferred) or APPLE_ID, APPLE_TEAM_ID,
+#                APPLE_APP_PASSWORD (app-specific password)
+#   Checksums (GPG, all platforms)
+#     Variables: GPG_RELEASE_FINGERPRINT (must match packaging/release-key.asc)
+#     Secrets:   GPG_RELEASE_KEY (ASCII-armoured private key), GPG_RELEASE_KEY_PASSPHRASE
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14.10"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  QT_QPA_PLATFORM: offscreen
+  PYTHONPATH: src
+  QT_LINUX_PACKAGES: >-
+    libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 libglib2.0-0
+    libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0
+    libxcb-shape0 libxcb-xinerama0 libxcb-xfixes0 libxcb-xkb1
+  APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+  APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+  APPIMAGE_RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+  APPIMAGE_RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+  APPIMAGETOOL_ARM64_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-aarch64.AppImage
+  APPIMAGETOOL_ARM64_SHA256: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+  APPIMAGE_RUNTIME_ARM64_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-aarch64
+  APPIMAGE_RUNTIME_ARM64_SHA256: 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+
+jobs:
+  check:
+    name: Version check and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Release tag, history and changelog follow the project rules
+        run: |
+          git fetch --force origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          python scripts/check_commit_identity.py --tag "$GITHUB_REF_NAME"
+          python scripts/check_commit_identity.py --all
+          version="${GITHUB_REF_NAME#v}"
+          if ! grep -Eq "^## \[${version//./\\.}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md; then
+            echo "CHANGELOG.md needs a dated section: ## [$version] - YYYY-MM-DD"; exit 1
+          fi
+
+      - name: Qt system libraries
+        run: sudo apt-get update -q && sudo apt-get install -y -q $QT_LINUX_PACKAGES
+
+      - name: Install pinned dependencies (hash-checked)
+        run: python -m pip install --require-hashes -r requirements/dev.txt
+
+      - name: Check tag matches the application version
+        id: version
+        run: |
+          version=$(python -c "import autotype_express; print(autotype_express.__version__)")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match application version $version"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Tests
+        run: python -m pytest -m "not integration" -q
+
+  windows:
+    name: Windows build
+    needs: check
+    runs-on: windows-2025
+    timeout-minutes: 40
+    environment: release
+    outputs:
+      signed: ${{ steps.signing.outputs.enabled }}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install pinned build dependencies (hash-checked)
+        run: python -m pip install --require-hashes -r requirements/build.txt
+
+      - name: Build and self-test
+        run: python scripts/build.py --onefile --stage build
+
+      - name: Decide whether to sign
+        id: signing
+        shell: pwsh
+        env:
+          HAS_SECRET: ${{ secrets.AZURE_CLIENT_SECRET != '' }}
+          HAS_ENDPOINT: ${{ vars.SIGNING_ENDPOINT != '' }}
+        run: |
+          $enabled = ($env:HAS_SECRET -eq 'true') -and ($env:HAS_ENDPOINT -eq 'true')
+          "enabled=$($enabled.ToString().ToLower())" | Out-File -Append $env:GITHUB_OUTPUT
+          if ($enabled) { "Code signing is configured." } else { "Code signing is NOT configured: publishing unsigned binaries." }
+
+      - name: Sign executables (Azure Artifact Signing)
+        if: steps.signing.outputs.enabled == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: |
+            ${{ github.workspace }}\dist\AutoTypeExpress\AutoTypeExpress.exe
+            ${{ github.workspace }}\dist\AutoTypeExpress-${{ env.VERSION }}-win64-portable.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: AutoType Express
+          description-url: https://github.com/${{ github.repository }}
+
+      - name: Verify signatures
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          foreach ($f in @("dist/AutoTypeExpress/AutoTypeExpress.exe", "dist/AutoTypeExpress-$env:VERSION-win64-portable.exe")) {
+            $sig = Get-AuthenticodeSignature $f
+            "$f : $($sig.Status) - $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') { throw "Signature check failed for $f" }
+          }
+
+      - name: Re-run self-test on the final binaries
+        shell: pwsh
+        run: |
+          foreach ($f in @("dist/AutoTypeExpress/AutoTypeExpress.exe", "dist/AutoTypeExpress-$env:VERSION-win64-portable.exe")) {
+            $p = Start-Process $f -ArgumentList "--self-test" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Self-test failed for $f" }
+          }
+
+      - name: Package (ZIP)
+        run: python scripts/build.py --stage package
+
+      - name: Microsoft Store package (MSIX, signed later by the Store)
+        if: vars.MSIX_IDENTITY_NAME != '' && vars.MSIX_PUBLISHER != ''
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: python scripts/build_msix.py --out store/AutoTypeExpress-${{ env.VERSION }}-store.msix
+
+      - name: Upload the Store package (for Partner Center; not part of the GitHub release)
+        if: vars.MSIX_IDENTITY_NAME != '' && vars.MSIX_PUBLISHER != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-msix
+          path: store/*.msix
+          retention-days: 30
+
+      - name: Microsoft Defender scan (informational)
+        shell: pwsh
+        continue-on-error: true
+        run: ./scripts/defender-scan.ps1 -Path dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: |
+            dist/*.zip
+            dist/*.exe
+          retention-days: 7
+
+  macos:
+    name: macOS build (${{ matrix.arch }})
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    environment: release
+    outputs:
+      notarized: ${{ steps.signing.outputs.enabled }}
+    strategy:
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install pinned build dependencies (hash-checked)
+        run: python -m pip install --require-hashes -r requirements/build.txt
+
+      - name: Decide whether to sign and notarize
+        id: signing
+        env:
+          HAS_CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+          HAS_NOTARY: ${{ secrets.APPLE_API_KEY_P8 != '' || secrets.APPLE_APP_PASSWORD != '' }}
+          HAS_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY != '' }}
+        run: |
+          if [ "$HAS_CERT" = true ] && [ "$HAS_NOTARY" = true ] && [ "$HAS_IDENTITY" = true ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"; echo "Developer ID signing + notarization configured."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"; echo "Not configured: the app is signed ad hoc and NOT notarized."
+          fi
+
+      - name: Import the Developer ID certificate into a temporary keychain
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          kc_password=$(openssl rand -hex 24)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kc_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$kc_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$kc_password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+
+      - name: Build the .app and self-test (Developer ID-signed when configured)
+        env:
+          AUTOTYPE_CODESIGN_IDENTITY: ${{ steps.signing.outputs.enabled == 'true' && vars.MACOS_SIGNING_IDENTITY || '' }}
+          AUTOTYPE_ENTITLEMENTS: ${{ steps.signing.outputs.enabled == 'true' && 'packaging/macos/entitlements.plist' || '' }}
+        run: python scripts/build.py --stage build
+
+      - name: Verify the code signature
+        run: |
+          codesign --verify --deep --strict --verbose=2 "dist/AutoType Express.app"
+          codesign -dv "dist/AutoType Express.app" 2>&1 | grep -E "Identifier|Authority|TeamIdentifier|Signature"
+
+      - name: Notary credentials
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [ -n "$API_KEY_P8" ]; then
+            echo "$API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary-key.p8"
+            echo "NOTARY_MODE=api-key" >> "$GITHUB_ENV"
+          else
+            echo "NOTARY_MODE=apple-id" >> "$GITHUB_ENV"
+          fi
+
+      - name: Notarize and staple the app (works offline on first launch)
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          app="dist/AutoType Express.app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/app.zip"
+          if [ "$NOTARY_MODE" = api-key ]; then
+            auth=(--key "$RUNNER_TEMP/notary-key.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
+          else
+            auth=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD")
+          fi
+          xcrun notarytool submit "$RUNNER_TEMP/app.zip" "${auth[@]}" --wait --timeout 30m
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+
+      - name: Package (DMG)
+        run: python scripts/build.py --stage package
+
+      - name: Sign, notarize and staple the DMG
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          dmg=$(ls dist/*.dmg)
+          codesign --sign "$IDENTITY" --timestamp "$dmg"
+          if [ "$NOTARY_MODE" = api-key ]; then
+            auth=(--key "$RUNNER_TEMP/notary-key.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
+          else
+            auth=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD")
+          fi
+          xcrun notarytool submit "$dmg" "${auth[@]}" --wait --timeout 30m
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+
+      - name: Remove the temporary keychain
+        if: always() && steps.signing.outputs.enabled == 'true'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/notary-key.p8"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: dist/*.dmg
+          retention-days: 7
+
+  linux:
+    # x86-64 on the oldest supported glibc so it also runs on newer systems. ARM64 on Ubuntu
+    # 24.04, because Qt for Python's ARM64 Linux wheels need glibc 2.39 or newer.
+    name: Linux build (${{ matrix.arch }})
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Qt system libraries
+        run: sudo apt-get update -q && sudo apt-get install -y -q $QT_LINUX_PACKAGES
+
+      - name: Install pinned build dependencies (hash-checked)
+        run: python -m pip install --require-hashes -r requirements/build.txt
+
+      - name: Download pinned AppImage tools (SHA-256 verified)
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          if [ "$ARCH" = arm64 ]; then
+            tool_url=$APPIMAGETOOL_ARM64_URL tool_sha=$APPIMAGETOOL_ARM64_SHA256
+            runtime_url=$APPIMAGE_RUNTIME_ARM64_URL runtime_sha=$APPIMAGE_RUNTIME_ARM64_SHA256
+          else
+            tool_url=$APPIMAGETOOL_URL tool_sha=$APPIMAGETOOL_SHA256
+            runtime_url=$APPIMAGE_RUNTIME_URL runtime_sha=$APPIMAGE_RUNTIME_SHA256
+          fi
+          mkdir -p "$RUNNER_TEMP/appimage" && cd "$RUNNER_TEMP/appimage"
+          curl -fsSL -o appimagetool "$tool_url"
+          curl -fsSL -o runtime "$runtime_url"
+          echo "$tool_sha  appimagetool" | sha256sum -c -
+          echo "$runtime_sha  runtime" | sha256sum -c -
+          chmod +x appimagetool
+          echo "APPIMAGETOOL=$RUNNER_TEMP/appimage/appimagetool" >> "$GITHUB_ENV"
+          echo "APPIMAGE_RUNTIME=$RUNNER_TEMP/appimage/runtime" >> "$GITHUB_ENV"
+
+      - name: Build, self-test, package (tar.gz + AppImage)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: python scripts/build.py
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.AppImage
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [check, windows, macos, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write # create the GitHub Release
+      id-token: write # build provenance attestation
+      attestations: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+
+      - name: Checksums for every file
+        run: |
+          cd release
+          ls -la
+          sha256sum -- * | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Sign the checksums (GPG)
+        id: gpg
+        env:
+          GPG_KEY: ${{ secrets.GPG_RELEASE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_RELEASE_KEY_PASSPHRASE }}
+          FINGERPRINT: ${{ vars.GPG_RELEASE_FINGERPRINT }}
+        run: |
+          if [ -z "$GPG_KEY" ] || [ -z "$FINGERPRINT" ]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"; echo "GPG signing is not configured."; exit 0
+          fi
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"; mkdir -m 700 -p "$GNUPGHOME"
+          echo "$GPG_KEY" | gpg --batch --import
+          echo "$GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+            --local-user "$FINGERPRINT" --armor --detach-sign --output release/SHA256SUMS.txt.asc \
+            release/SHA256SUMS.txt
+          # Verify against the public key published in the repository, not the imported secret key.
+          export GNUPGHOME="$RUNNER_TEMP/gnupg-verify"; mkdir -m 700 -p "$GNUPGHOME"
+          gpg --batch --import packaging/release-key.asc
+          gpg --batch --status-fd 1 --verify release/SHA256SUMS.txt.asc release/SHA256SUMS.txt \
+            | grep -q "VALIDSIG $FINGERPRINT" || { echo "Signature does not match $FINGERPRINT"; exit 1; }
+          cp packaging/release-key.asc release/autotype-express-release-key.asc
+          rm -rf "$RUNNER_TEMP/gnupg"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Refuse to publish unsigned packages when signing is required
+        if: vars.REQUIRE_SIGNING == 'true'
+        env:
+          WINDOWS: ${{ needs.windows.outputs.signed }}
+          MACOS: ${{ needs.macos.outputs.notarized }}
+          CHECKSUMS: ${{ steps.gpg.outputs.signed }}
+        run: |
+          echo "Windows signed: $WINDOWS, macOS notarized: $MACOS, checksums signed: $CHECKSUMS"
+          [ "$WINDOWS" = true ] && [ "$MACOS" = true ] && [ "$CHECKSUMS" = true ] \
+            || { echo "REQUIRE_SIGNING is set and not everything is signed: not publishing."; exit 1; }
+
+      - name: Build provenance attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release/SHA256SUMS.txt
+            release/*.zip
+            release/*.exe
+            release/*.dmg
+            release/*.tar.gz
+            release/*.AppImage
+
+      - name: Release notes
+        run: >-
+          python3 scripts/release_notes.py "$VERSION"
+          --signed "${{ needs.windows.outputs.signed }}"
+          --macos-notarized "${{ needs.macos.outputs.notarized }}"
+          --checksums-signed "${{ steps.gpg.outputs.signed }}"
+          --gpg-fingerprint "${{ vars.GPG_RELEASE_FINGERPRINT }}"
+          --out release-notes.md
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --title "AutoType Express $VERSION" \
+            --notes-file release-notes.md \
+            --verify-tag $prerelease

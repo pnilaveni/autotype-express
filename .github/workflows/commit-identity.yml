@@ -1,0 +1,55 @@
+name: Commit identity
+
+# Every commit must be authored by the maintainer account, with no co-author or tool-attribution
+# lines; pull request titles and descriptions must not carry tool attribution either.
+# Policy and fixes: CONTRIBUTING.md. Checker: scripts/check_commit_identity.py.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  identity:
+    name: Commit identity policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Check the pushed commits
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] \
+             || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            python3 scripts/check_commit_identity.py --all
+          else
+            python3 scripts/check_commit_identity.py --range "$BEFORE..$AFTER"
+          fi
+
+      - name: Check the pull request commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/check_commit_identity.py --range "$BASE..$HEAD"
+
+      - name: Check the pull request title and description
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 scripts/check_commit_identity.py --text-env PR_TITLE
+          python3 scripts/check_commit_identity.py --text-env PR_BODY
