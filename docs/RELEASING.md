@@ -77,12 +77,15 @@ every package with GitHub build provenance.
 
 ## Release checklist
 
-1. On `main`: set `__version__` in `src/autotype_express/_meta.py`, date the changelog section
+1. On a branch: set `__version__` in `src/autotype_express/_meta.py`, date the changelog section
    (`## [X.Y.Z] - YYYY-MM-DD`), and update the README download table and the signing and
-   limitations text to match what the release actually contains. CI must be green.
-2. Tag with the maintainer identity (the pre-push hook checks it):
+   limitations text to match what the release actually contains. Open a pull request; when
+   every required check is green, squash-merge it (`main` accepts changes only this way).
+2. Tag the merged commit on `main` with the maintainer identity (the pre-push hook checks it).
+   Release tags cannot be moved or deleted afterwards, so check the commit first:
 
    ```sh
+   git switch main && git pull --ff-only
    git tag -a vX.Y.Z -m "AutoType Express X.Y.Z"
    git push origin vX.Y.Z
    ```
@@ -98,3 +101,13 @@ every package with GitHub build provenance.
 6. Test the first launch with default security settings: a browser download on Windows
    (SmartScreen), Safari on a Mac (Gatekeeper, Accessibility prompt) and a desktop Linux PC.
 7. Submit the `store-msix` artifact in Partner Center.
+
+## Repository protection
+
+- `main`: changes arrive only through squash-merged pull requests whose required checks
+  (commit identity policy, lint and type checks, unit tests, builds and Linux smoke tests)
+  pass. Force-pushes, deletion and merge commits are blocked, with no bypass.
+- `v*` tags: only repository admins can create them; nobody can move or delete them.
+- The `release` environment runs only for `v*` tags and waits for the maintainer's approval.
+- Secret scanning with push protection, Dependabot alerts and private vulnerability
+  reporting are on. Workflows get a read-only token unless a job asks for more.
