@@ -70,6 +70,58 @@ def test_signed_notes_are_honest_about_smartscreen_and_name_the_key() -> None:
     assert release_notes.gpg_text(False, fpr) == ""
 
 
+CHANGELOG_SAMPLE = """# Changelog
+
+## [Unreleased]
+
+## [2.2.0] - unreleased
+
+New things.
+
+### Fixed
+
+- A fix.
+
+## 2.1.0 - 2026-12-06
+
+Older things.
+
+## 2.1.10 - 2027-01-01
+
+Not 2.1.0.
+
+[Unreleased]: https://example.com/compare/v2.2.0...HEAD
+[2.2.0]: https://example.com/releases/tag/v2.2.0
+"""
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("2.2.0", "New things.\n\n### Fixed\n\n- A fix."),
+        ("2.1.0", "Older things."),
+        ("2.1.10", "Not 2.1.0."),
+    ],
+)
+def test_release_notes_contain_only_their_own_changelog_section(
+    version: str, expected: str
+) -> None:
+    assert release_notes.changelog_section(version, CHANGELOG_SAMPLE) == expected
+
+
+def test_release_notes_refuse_a_version_without_a_changelog_section() -> None:
+    with pytest.raises(SystemExit):
+        release_notes.changelog_section("9.9.9", CHANGELOG_SAMPLE)
+
+
+def test_the_real_2_2_0_section_stops_before_2_1_0() -> None:
+    section = release_notes.changelog_section("2.2.0")
+    assert section.startswith("First release from the new repository")
+    assert "\n## " not in section
+    assert "2.1.0 - 2026-12-06" not in section
+    assert "]: https://" not in section
+
+
 # ---------------------------------------------------------------------------- notarize.sh
 FAKE_NOTARYTOOL = """#!/usr/bin/env bash
 case "$1" in

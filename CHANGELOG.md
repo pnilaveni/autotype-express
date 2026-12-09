@@ -38,6 +38,7 @@ packages. The application's features and behaviour are unchanged from 2.1.0.
   affected, because it uses a separate check per typing session; an automated test that shared
   one did hang intermittently.
 - Release workflow: `SHA256SUMS.txt` could, in rare timing, list itself with a wrong checksum.
+- Release notes: they included every older version's changelog as well as the new one.
 
 ## 2.1.0 - 2026-12-06
 
