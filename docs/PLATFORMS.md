@@ -82,7 +82,9 @@ Entry, then start again. This protection is intentional and is not bypassed.
   (`CGEventPostToPid`), so another app cannot receive any of them. The CI test switches to a
   separate app six times while typing and requires zero keystrokes there. Within one app,
   macOS routes keys to that app's active window, so switching between two windows of the
-  **same** app can still let an in-flight keystroke land in the other window; pause first.
+  **same** app can still let keystrokes already in flight land in the other window; pause
+  first. In CI, where the test switches windows instantly from inside the app, this was usually
+  0 or 1 character and at most 2 (once, on a slow virtual Intel Mac).
   Physical Macs and real third-party apps have not been tested with this delivery method yet.
 * **Speed:** while typing, the app asks macOS for precise timers (a user-initiated activity
   and a user-interactive typing thread) so App Nap does not slow it down. On the virtual Macs

@@ -235,8 +235,8 @@ macOS and `~/.config/autotype-express` on Linux. Use **ⓘ → Open settings fol
   pauses until you resume. (Before this fix, keystrokes already in flight could reach the other
   app: up to three were seen on a virtual Intel Mac.) Automated tests on virtual Macs confirm
   it; real third-party apps on physical Macs are not tested yet. Switching between two windows
-  of the **same** app can still let a keystroke that was already sent arrive in the other window
-  of that app, so pause first.
+  of the **same** app can still let a keystroke or two that were already sent arrive in the
+  other window of that app (at most 2 seen in automated tests), so pause first.
 * **Secure input fields and elevated windows.** macOS blocks typing while a password field has
   focus (Secure Input). Windows blocks typing into apps running as administrator unless
   AutoType Express runs as administrator too.

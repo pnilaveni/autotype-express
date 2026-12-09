@@ -101,7 +101,7 @@ def build_notes(
 **macOS and Linux builds are previews:** they pass automated real-keystroke tests on virtual
 machines (GitHub Actions) but have not yet been tested on physical Macs, Linux PCs or a
 Raspberry Pi. Known limitations: on macOS, switching between two windows of the same app while
-typing can let one keystroke already in flight reach the other window (switching to another
+typing can let one or two keystrokes already in flight reach the other window (switching to another
 app is protected: keystrokes go only to the app you started typing into), and typing can be
 slower than configured at very short delays. Signing status is below. Details: https://github.com/{REPO}#testing-and-known-limitations
 
