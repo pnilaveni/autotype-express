@@ -18,6 +18,9 @@ packages. The application's features and behaviour are unchanged from 2.1.0.
   with a Developer ID certificate, notarized by Apple and stapled, and `SHA256SUMS.txt` signed
   with the project's release GPG key (`SHA256SUMS.txt.asc`). The release workflow refuses to
   publish if any of these is missing.
+- The release is created as a private draft first. The workflow downloads every file back from
+  GitHub and checks it against the signed checksums and the build attestations before making the
+  release public.
 - A Microsoft Store (MSIX) package of the Windows app.
 - A commit-identity check in CI that rejects commits not authored by the maintainer account and
   any `Co-authored-by` or tool-attribution lines.
@@ -27,6 +30,15 @@ packages. The application's features and behaviour are unchanged from 2.1.0.
 - The project moved to https://github.com/pnilaveni/autotype-express. All links in the app, the
   documentation and the packages point there. The previous repository's history is not carried
   over; copyright and licence notices are unchanged.
+
+### Fixed
+
+- Linux (X11): the active-window check is now safe to call from more than one thread. Before,
+  two threads querying it at once could leave one of them waiting forever. The app was not
+  affected, because it uses a separate check per typing session; an automated test that shared
+  one did hang intermittently.
+- Release workflow: `SHA256SUMS.txt` could, in rare timing, list itself with a wrong checksum.
+- Release notes: they included every older version's changelog as well as the new one.
 
 ## 2.1.0 - 2026-12-06
 

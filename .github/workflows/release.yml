@@ -145,22 +145,39 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
+      - name: Decide whether to sign (before building, so a bad setup fails fast)
+        id: signing
+        shell: pwsh
+        env:
+          # Only whether each value is set; the values themselves are not exposed here.
+          HAS_TENANT: ${{ secrets.AZURE_TENANT_ID != '' }}
+          HAS_CLIENT: ${{ secrets.AZURE_CLIENT_ID != '' }}
+          HAS_SECRET: ${{ secrets.AZURE_CLIENT_SECRET != '' }}
+          HAS_ENDPOINT: ${{ vars.SIGNING_ENDPOINT != '' }}
+          HAS_ACCOUNT: ${{ vars.SIGNING_ACCOUNT != '' }}
+          HAS_PROFILE: ${{ vars.SIGNING_PROFILE != '' }}
+          REQUIRE_SIGNING: ${{ vars.REQUIRE_SIGNING }}
+        run: |
+          $names = 'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'SIGNING_ENDPOINT', 'SIGNING_ACCOUNT', 'SIGNING_PROFILE'
+          $set = @($env:HAS_TENANT, $env:HAS_CLIENT, $env:HAS_SECRET, $env:HAS_ENDPOINT, $env:HAS_ACCOUNT, $env:HAS_PROFILE)
+          $missing = @(for ($i = 0; $i -lt $names.Count; $i++) { if ($set[$i] -ne 'true') { $names[$i] } })
+          if ($missing.Count -eq 0) {
+            "enabled=true" | Out-File -Append $env:GITHUB_OUTPUT
+            "Windows code signing is configured."
+          } elseif ($missing.Count -lt $names.Count) {
+            throw "Windows code signing is only partly configured; missing: $($missing -join ', ')"
+          } elseif ($env:REQUIRE_SIGNING -eq 'true') {
+            throw "REQUIRE_SIGNING is set but Windows code signing is not configured."
+          } else {
+            "enabled=false" | Out-File -Append $env:GITHUB_OUTPUT
+            "Windows code signing is NOT configured: the binaries stay unsigned."
+          }
+
       - name: Install pinned build dependencies (hash-checked)
         run: python -m pip install --require-hashes -r requirements/build.txt
 
       - name: Build and self-test
         run: python scripts/build.py --onefile --stage build
-
-      - name: Decide whether to sign
-        id: signing
-        shell: pwsh
-        env:
-          HAS_SECRET: ${{ secrets.AZURE_CLIENT_SECRET != '' }}
-          HAS_ENDPOINT: ${{ vars.SIGNING_ENDPOINT != '' }}
-        run: |
-          $enabled = ($env:HAS_SECRET -eq 'true') -and ($env:HAS_ENDPOINT -eq 'true')
-          "enabled=$($enabled.ToString().ToLower())" | Out-File -Append $env:GITHUB_OUTPUT
-          if ($enabled) { "Code signing is configured." } else { "Code signing is NOT configured: publishing unsigned binaries." }
 
       - name: Sign executables (Azure Artifact Signing)
         if: steps.signing.outputs.enabled == 'true'
@@ -185,10 +202,14 @@ jobs:
         if: steps.signing.outputs.enabled == 'true'
         shell: pwsh
         run: |
+          # Artifact Signing certificates are valid for only a few days, so a signature without a
+          # trusted timestamp would stop validating soon after the release.
           foreach ($f in @("dist/AutoTypeExpress/AutoTypeExpress.exe", "dist/AutoTypeExpress-$env:VERSION-win64-portable.exe")) {
             $sig = Get-AuthenticodeSignature $f
             "$f : $($sig.Status) - $($sig.SignerCertificate.Subject)"
             if ($sig.Status -ne 'Valid') { throw "Signature check failed for $f" }
+            if ($null -eq $sig.TimeStamperCertificate) { throw "The signature on $f has no timestamp." }
+            "  timestamped by: $($sig.TimeStamperCertificate.Subject)"
           }
 
       - name: Re-run self-test on the final binaries
@@ -261,14 +282,47 @@ jobs:
       - name: Decide whether to sign and notarize
         id: signing
         env:
-          HAS_CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
-          HAS_NOTARY: ${{ secrets.APPLE_API_KEY_P8 != '' || secrets.APPLE_APP_PASSWORD != '' }}
+          # Only whether each value is set; the values themselves are not exposed here.
+          HAS_P12: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+          HAS_P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD != '' }}
           HAS_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY != '' }}
+          HAS_API_KEY: ${{ secrets.APPLE_API_KEY_P8 != '' }}
+          HAS_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID != '' }}
+          HAS_API_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID != '' }}
+          HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' }}
+          HAS_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
+          HAS_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD != '' }}
+          REQUIRE_SIGNING: ${{ vars.REQUIRE_SIGNING }}
         run: |
-          if [ "$HAS_CERT" = true ] && [ "$HAS_NOTARY" = true ] && [ "$HAS_IDENTITY" = true ]; then
+          # Each group must be complete or empty; a half-finished setup is a mistake, not "off".
+          group() { # name, then NAME=true|false pairs; prints "full", "empty" or the missing names
+            local label=$1 missing="" count=0 total=0; shift
+            for pair in "$@"; do
+              total=$((total + 1))
+              if [ "${pair#*=}" = true ]; then count=$((count + 1)); else missing="$missing ${pair%%=*}"; fi
+            done
+            if [ "$count" = "$total" ]; then echo full; elif [ "$count" = 0 ]; then echo empty
+            else echo "$label is only partly configured; missing:$missing"; fi
+          }
+          cert=$(group "Developer ID certificate" MACOS_CERTIFICATE_P12=$HAS_P12 \
+            MACOS_CERTIFICATE_PASSWORD=$HAS_P12_PASSWORD MACOS_SIGNING_IDENTITY=$HAS_IDENTITY)
+          api=$(group "Notarization API key" APPLE_API_KEY_P8=$HAS_API_KEY APPLE_API_KEY_ID=$HAS_API_KEY_ID \
+            APPLE_API_ISSUER_ID=$HAS_API_ISSUER)
+          appleid=$(group "Notarization Apple ID" APPLE_ID=$HAS_APPLE_ID APPLE_TEAM_ID=$HAS_TEAM_ID \
+            APPLE_APP_PASSWORD=$HAS_APP_PASSWORD)
+          for result in "$cert" "$api" "$appleid"; do
+            case "$result" in full|empty) ;; *) echo "::error::$result"; exit 1 ;; esac
+          done
+          if [ "$cert" = full ] && { [ "$api" = full ] || [ "$appleid" = full ]; }; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"; echo "Developer ID signing + notarization configured."
-          else
+          elif [ "$cert" = empty ] && [ "$api" = empty ] && [ "$appleid" = empty ]; then
+            if [ "$REQUIRE_SIGNING" = true ]; then
+              echo "::error::REQUIRE_SIGNING is set but macOS signing is not configured."; exit 1
+            fi
             echo "enabled=false" >> "$GITHUB_OUTPUT"; echo "Not configured: the app is signed ad hoc and NOT notarized."
+          else
+            echo "::error::macOS signing needs both the Developer ID certificate and one complete set of notarization credentials."
+            exit 1
           fi
 
       - name: Import the Developer ID certificate into a temporary keychain
@@ -295,9 +349,23 @@ jobs:
         run: python scripts/build.py --stage build
 
       - name: Verify the code signature
+        env:
+          SIGNED: ${{ steps.signing.outputs.enabled }}
+          IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
         run: |
-          codesign --verify --deep --strict --verbose=2 "dist/AutoType Express.app"
-          codesign -dv "dist/AutoType Express.app" 2>&1 | grep -E "Identifier|Authority|TeamIdentifier|Signature"
+          app="dist/AutoType Express.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          info=$(codesign -dvv "$app" 2>&1)
+          echo "$info" | grep -E "Identifier|Authority|TeamIdentifier|Signature|flags"
+          if [ "$SIGNED" = true ]; then
+            # Notarization needs a Developer ID signature with the hardened runtime and a timestamp.
+            echo "$info" | grep -qxF "Authority=$IDENTITY" || { echo "::error::Not signed by $IDENTITY"; exit 1; }
+            echo "$info" | grep -q "^Authority=Developer ID Certification Authority" ||
+              { echo "::error::The signing certificate is not a Developer ID certificate."; exit 1; }
+            echo "$info" | grep -Eq "^CodeDirectory .*flags=.*runtime" ||
+              { echo "::error::The hardened runtime is not enabled."; exit 1; }
+            echo "$info" | grep -q "^Timestamp=" || { echo "::error::The signature has no secure timestamp."; exit 1; }
+          fi
 
       - name: Notary credentials
         if: steps.signing.outputs.enabled == 'true'
@@ -322,12 +390,7 @@ jobs:
         run: |
           app="dist/AutoType Express.app"
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/app.zip"
-          if [ "$NOTARY_MODE" = api-key ]; then
-            auth=(--key "$RUNNER_TEMP/notary-key.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
-          else
-            auth=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD")
-          fi
-          xcrun notarytool submit "$RUNNER_TEMP/app.zip" "${auth[@]}" --wait --timeout 30m
+          bash scripts/notarize.sh "$RUNNER_TEMP/app.zip"
           xcrun stapler staple "$app"
           xcrun stapler validate "$app"
           spctl --assess --type execute --verbose=2 "$app"
@@ -347,12 +410,7 @@ jobs:
         run: |
           dmg=$(ls dist/*.dmg)
           codesign --sign "$IDENTITY" --timestamp "$dmg"
-          if [ "$NOTARY_MODE" = api-key ]; then
-            auth=(--key "$RUNNER_TEMP/notary-key.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
-          else
-            auth=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD")
-          fi
-          xcrun notarytool submit "$dmg" "${auth[@]}" --wait --timeout 30m
+          bash scripts/notarize.sh "$dmg"
           xcrun stapler staple "$dmg"
           xcrun stapler validate "$dmg"
           spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
@@ -458,7 +516,10 @@ jobs:
         run: |
           cd release
           ls -la
-          sha256sum -- * | sort -k2 > SHA256SUMS.txt
+          # Write the list outside the folder first: a redirection in the same pipeline could create
+          # SHA256SUMS.txt before the * is expanded, and the file would then list itself.
+          sha256sum -- * | sort -k2 > "$RUNNER_TEMP/SHA256SUMS.txt"
+          mv "$RUNNER_TEMP/SHA256SUMS.txt" SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Sign the checksums (GPG)
@@ -468,8 +529,12 @@ jobs:
           GPG_PASSPHRASE: ${{ secrets.GPG_RELEASE_KEY_PASSPHRASE }}
           FINGERPRINT: ${{ vars.GPG_RELEASE_FINGERPRINT }}
         run: |
-          if [ -z "$GPG_KEY" ] || [ -z "$FINGERPRINT" ]; then
+          if [ -z "$GPG_KEY" ] && [ -z "$GPG_PASSPHRASE" ] && [ -z "$FINGERPRINT" ]; then
             echo "signed=false" >> "$GITHUB_OUTPUT"; echo "GPG signing is not configured."; exit 0
+          fi
+          if [ -z "$GPG_KEY" ] || [ -z "$GPG_PASSPHRASE" ] || [ -z "$FINGERPRINT" ]; then
+            echo "::error::GPG signing is only partly configured (GPG_RELEASE_KEY, GPG_RELEASE_KEY_PASSPHRASE and GPG_RELEASE_FINGERPRINT are all needed)."
+            exit 1
           fi
           export GNUPGHOME="$RUNNER_TEMP/gnupg"; mkdir -m 700 -p "$GNUPGHOME"
           echo "$GPG_KEY" | gpg --batch --import
@@ -516,7 +581,7 @@ jobs:
           --gpg-fingerprint "${{ vars.GPG_RELEASE_FINGERPRINT }}"
           --out release-notes.md
 
-      - name: Publish GitHub Release
+      - name: Create the release as a draft (not public yet)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -525,4 +590,39 @@ jobs:
           gh release create "$GITHUB_REF_NAME" release/* \
             --title "AutoType Express $VERSION" \
             --notes-file release-notes.md \
-            --verify-tag $prerelease
+            --verify-tag --draft $prerelease
+
+      - name: Download the draft's files and verify them
+        # What users will download must be exactly what was checked and signed above.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINGERPRINT: ${{ vars.GPG_RELEASE_FINGERPRINT }}
+          CHECKSUMS_SIGNED: ${{ steps.gpg.outputs.signed }}
+        run: |
+          mkdir "$RUNNER_TEMP/downloaded" && cd "$RUNNER_TEMP/downloaded"
+          gh release download "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY"
+          expected=$(cd "$GITHUB_WORKSPACE/release" && ls | sort)
+          actual=$(ls | sort)
+          [ "$expected" = "$actual" ] || { echo "::error::The draft's files differ from the built files."; diff <(echo "$expected") <(echo "$actual"); exit 1; }
+          sha256sum -c SHA256SUMS.txt
+          listed=$(awk '{sub(/^\*/, "", $2); print $2}' SHA256SUMS.txt | sort)
+          files=$(ls | grep -vxE 'SHA256SUMS\.txt(\.asc)?|autotype-express-release-key\.asc' | sort)
+          [ "$listed" = "$files" ] || { echo "::error::SHA256SUMS.txt does not list exactly the packages."; exit 1; }
+          if [ "$CHECKSUMS_SIGNED" = true ]; then
+            export GNUPGHOME="$RUNNER_TEMP/gnupg-download"; mkdir -m 700 -p "$GNUPGHOME"
+            gpg --batch --import "$GITHUB_WORKSPACE/packaging/release-key.asc"
+            gpg --batch --status-fd 1 --verify SHA256SUMS.txt.asc SHA256SUMS.txt | grep -q "VALIDSIG $FINGERPRINT" ||
+              { echo "::error::The downloaded checksum signature does not verify."; exit 1; }
+            cmp -s autotype-express-release-key.asc "$GITHUB_WORKSPACE/packaging/release-key.asc" ||
+              { echo "::error::The attached public key differs from packaging/release-key.asc."; exit 1; }
+          fi
+          for f in $(awk '{sub(/^\*/, "", $2); print $2}' SHA256SUMS.txt); do
+            gh attestation verify "$f" -R "$GITHUB_REPOSITORY" > /dev/null ||
+              { echo "::error::No valid provenance attestation for $f."; exit 1; }
+          done
+          echo "All $(echo "$files" | wc -l) packages downloaded from the draft verify."
+
+      - name: Publish the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --draft=false
