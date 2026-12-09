@@ -24,3 +24,14 @@ release-notes.md
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Signing material: the backups live offline and the private parts are GitHub secrets only.
+# packaging/release-key.asc (the public key) is the one key file that belongs in the repository.
+*PRIVATE*.asc
+*PASSPHRASE*
+*.rev
+*.p12
+*.pfx
+*.p8
+*.key
+*.csr
