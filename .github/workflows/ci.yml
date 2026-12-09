@@ -129,7 +129,10 @@ jobs:
     # process (see tests/test_integration_typing.py). Kept apart from the unit tests.
     # * Linux: on a bare Xvfb display, and in a full XFCE desktop session (xfwm4 window manager).
     # * Windows and macOS: on the runners' own interactive desktops. macOS needs the
-    #   Accessibility permission for the runner's terminal; the tests skip, not fail, without it.
+    #   Accessibility permission for the runner's terminal.
+    # Every leg fails, instead of skipping, when the test window cannot take keyboard focus, and
+    # check_integration_results.py fails any skip that is not a genuine platform difference: a
+    # green leg means the focus and app-switch tests really ran and nothing leaked.
     # Legs marked "required: false" report results without failing the workflow.
     name: Integration typing (${{ matrix.name }})
     needs: tests
@@ -202,7 +205,12 @@ jobs:
 
       - name: Real-keystroke tests (macOS)
         if: runner.os == 'macOS'
+        env:
+          AUTOTYPE_REQUIRE_FOCUS: "1"
         run: python -m pytest -m integration -rs -v --junitxml=integration-${{ matrix.name }}.xml
+
+      - name: Required tests ran (no silent skips) and no keystrokes reached another window
+        run: python scripts/ci/check_integration_results.py integration-${{ matrix.name }}.xml
 
       - name: Upload integration results
         if: always()
