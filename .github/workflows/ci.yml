@@ -69,6 +69,14 @@ jobs:
       - name: Security lint (bandit)
         run: bandit -c pyproject.toml -r src -q
 
+      - name: No private keys in the repository
+        # Signing keys live only in GitHub secrets and offline backups. Fail if any tracked file
+        # contains a private key block (PGP, PKCS#8, RSA, EC or OpenSSH).
+        run: |
+          found=$(git ls-files -z | xargs -0 grep -lE -- "-----BEGIN ([A-Z]+ )*PRIVATE KEY( BLOCK)?-----" || true)
+          if [ -n "$found" ]; then echo "Private key material found in: $found"; exit 1; fi
+          echo "No private key material in tracked files."
+
       - name: Dependency vulnerabilities (pip-audit)
         run: |
           pip-audit --require-hashes --progress-spinner off -r requirements/runtime.txt

@@ -66,14 +66,33 @@ Run once, signed in to the GitHub CLI as the maintainer:
 bash scripts/create-release-gpg-key.sh "<backup folder outside the repository>"
 ```
 
-It creates the key, stores the private key and passphrase as `release` environment secrets
-(`GPG_RELEASE_KEY`, `GPG_RELEASE_KEY_PASSPHRASE`), sets the `GPG_RELEASE_FINGERPRINT` variable,
-writes the public key to `packaging/release-key.asc` (commit it) and puts a backup with a
-revocation certificate in the folder you name. Keep that backup offline.
+The script:
 
-The workflow signs `SHA256SUMS.txt` (`SHA256SUMS.txt.asc`), verifies the signature against the
-committed public key, attaches the public key to the release, and attests `SHA256SUMS.txt` and
-every package with GitHub build provenance.
+- creates an Ed25519 signing key, valid for 3 years, for
+  `Poosa Nilaveni (AutoType Express release signing) <38710091+pnilaveni@users.noreply.github.com>`.
+- refuses to run if a release key already exists, so an existing key is never replaced by
+  accident.
+- signs a test message and verifies it with only the public key, and checks that the backup
+  restores the same key, before storing anything.
+- stores the private key and passphrase as `release` environment secrets
+  (`GPG_RELEASE_KEY`, `GPG_RELEASE_KEY_PASSPHRASE`). The passphrase is never on a command line or
+  in the output.
+- sets the `GPG_RELEASE_FINGERPRINT` variable.
+- writes the public key to `packaging/release-key.asc`. Commit that file.
+- puts a backup with a revocation certificate in the folder you name. That folder must be
+  outside the repository and outside cloud-synced folders. Keep the backup offline.
+
+The release workflow:
+
+- checks at the start that the committed public key is the configured key, carries the noreply
+  address and stays valid for at least 30 more days.
+- signs `SHA256SUMS.txt` (`SHA256SUMS.txt.asc`) in a temporary keyring and verifies the signature
+  against the committed public key.
+- attaches the public key to the release as `autotype-express-release-key.asc`.
+- attests `SHA256SUMS.txt` and every package with GitHub build provenance.
+
+Before the key expires, extend it from the offline backup and commit the updated public key.
+If the key is ever exposed, publish the revocation certificate and create a new key.
 
 ## Release checklist
 

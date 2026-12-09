@@ -77,6 +77,37 @@ jobs:
             echo "CHANGELOG.md needs a dated section: ## [$version] - YYYY-MM-DD"; exit 1
           fi
 
+      - name: Release public key matches the signing configuration
+        # Fail before the long builds, not at publish time: the committed public key must be the
+        # key named by GPG_RELEASE_FINGERPRINT, carry the maintainer's noreply address and stay
+        # valid for at least 30 more days.
+        env:
+          FINGERPRINT: ${{ vars.GPG_RELEASE_FINGERPRINT }}
+          REQUIRE_SIGNING: ${{ vars.REQUIRE_SIGNING }}
+        run: |
+          if [ -z "$FINGERPRINT" ]; then
+            if [ "$REQUIRE_SIGNING" = "true" ]; then
+              echo "REQUIRE_SIGNING is set but GPG_RELEASE_FINGERPRINT is not."; exit 1
+            fi
+            echo "GPG signing is not configured."; exit 0
+          fi
+          test -f packaging/release-key.asc || { echo "packaging/release-key.asc is missing."; exit 1; }
+          export GNUPGHOME="$RUNNER_TEMP/gnupg-check"; mkdir -m 700 -p "$GNUPGHOME"
+          gpg --batch --quiet --import packaging/release-key.asc
+          keys=$(gpg --batch --with-colons --list-keys | awk -F: '/^pub:/ {n++} END {print n+0}')
+          [ "$keys" = 1 ] || { echo "packaging/release-key.asc must hold exactly one key ($keys)."; exit 1; }
+          gpg --batch --with-colons --list-keys "$FINGERPRINT" > "$GNUPGHOME/key.txt" ||
+            { echo "packaging/release-key.asc is not key $FINGERPRINT."; exit 1; }
+          awk -F: '/^fpr:/ {print $10; exit}' "$GNUPGHOME/key.txt" | grep -qx "$FINGERPRINT" ||
+            { echo "Fingerprint mismatch."; exit 1; }
+          grep -q "^uid:.*<38710091+pnilaveni@users.noreply.github.com>" "$GNUPGHOME/key.txt" ||
+            { echo "The release key does not carry the maintainer's noreply address."; exit 1; }
+          expires=$(awk -F: '/^pub:/ {print $7; exit}' "$GNUPGHOME/key.txt")
+          if [ -n "$expires" ] && [ "$expires" -lt $(( $(date +%s) + 30 * 86400 )) ]; then
+            echo "The release key expires within 30 days; extend it before releasing."; exit 1
+          fi
+          echo "Release key $FINGERPRINT is valid until $(date -u -d "@${expires:-0}" +%F 2>/dev/null || echo never)."
+
       - name: Qt system libraries
         run: sudo apt-get update -q && sudo apt-get install -y -q $QT_LINUX_PACKAGES
 

@@ -166,6 +166,23 @@ release workflow:
 gh attestation verify .\AutoTypeExpress-<version>-win64.zip --repo pnilaveni/autotype-express
 ```
 
+From version 2.2.0, `SHA256SUMS.txt` is also signed with the project's release key. Each release
+includes the signature (`SHA256SUMS.txt.asc`) and the public key
+(`autotype-express-release-key.asc`), which is also in this repository as
+[packaging/release-key.asc](packaging/release-key.asc):
+
+```sh
+gpg --import autotype-express-release-key.asc
+gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
+```
+
+The output must say `Good signature from "Poosa Nilaveni (AutoType Express release signing)"`.
+The key's fingerprint must be:
+
+```text
+450A 14C8 2D13 CCB5 5B35  6519 9D5E DBB8 2F26 EEEA
+```
+
 ## How to use
 
 1. Paste or type your text into the editor (or click the folder icon to open a text file).
