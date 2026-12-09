@@ -53,7 +53,8 @@ shared.
 - **Remembers your settings** (and, only if you opt in, your text).
 - **Light, dark or system theme**, high-DPI aware, resizable layout.
 - **Lightweight and private**: no installer, no administrator rights, no network access, no
-  telemetry, and no keyboard hooks (the app never reads what you type).
+  telemetry, and no keyboard hooks (the app never reads what you type). See the
+  [privacy policy](PRIVACY.md).
 
 <p align="center">
   <img src="docs/images/typing-light.png" width="49%" alt="Typing in progress">

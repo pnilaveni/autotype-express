@@ -35,6 +35,9 @@ and fails unless `Get-AuthenticodeSignature` reports *Valid*.
    from the run and submit it in Partner Center; the Store signs it. It is not attached to the
    GitHub release.
 
+The listing text, privacy policy URL and certification answers are in
+[MICROSOFT-STORE.md](MICROSOFT-STORE.md).
+
 CI builds the MSIX with a placeholder identity on every push, installs it with a throwaway
 certificate on the runner and runs the app's self-test from the installed package.
 
@@ -110,9 +113,25 @@ If the key is ever exposed, publish the revocation certificate and create a new 
    ```
 
 3. Approve the `release` environment when GitHub asks (Actions > the run > *Review deployments*).
-4. The workflow checks the tag, history and changelog; builds on Windows, macOS (arm64 and
-   x86_64) and Linux (x86_64 and arm64); signs and verifies; refuses to publish if
-   `REQUIRE_SIGNING` is set and anything is unsigned; then publishes the release.
+4. The workflow:
+   - checks the tag, history, changelog and release key.
+   - builds on Windows, macOS (arm64 and x86_64) and Linux (x86_64 and arm64), then signs and
+     verifies.
+   - creates the release as a **draft**, downloads every file back from GitHub and checks it
+     against the signed checksums, the release key and the provenance attestations. Only then
+     does it make the release public.
+
+   It stops without publishing anything when:
+   - a signing method is only partly configured (some of its secrets or variables are missing).
+   - `REQUIRE_SIGNING` is set and any platform or the checksums would be unsigned.
+   - a Windows signature is invalid or has no timestamp.
+   - the macOS app is not signed with the configured Developer ID, the hardened runtime and a
+     timestamp.
+   - Apple does not accept the notarization. Apple's log is shown in the run.
+   - a downloaded file does not match.
+
+   If it stops after the draft was created, the draft stays private. Delete the draft
+   (Releases page > the draft > Delete), fix the cause, then re-run the failed jobs.
 5. After publishing, download every file from the release page and check:
    `gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt`, `sha256sum -c SHA256SUMS.txt`,
    `gh attestation verify <file> --repo pnilaveni/autotype-express`, the Windows signature
