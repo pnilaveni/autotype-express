@@ -20,10 +20,18 @@ REPO = "pnilaveni/autotype-express"
 DOCS = f"https://github.com/{REPO}/blob/main/docs"
 
 
-def changelog_section(version: str) -> str:
-    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+def changelog_section(version: str, text: str | None = None) -> str:
+    """The body of the CHANGELOG section for ``version``, up to the next version heading.
+
+    Headings may be ``## [X.Y.Z] - date`` or ``## X.Y.Z - date``. The section also ends at the
+    link reference definitions (``[X.Y.Z]: https://...``) at the bottom of the file.
+    """
+    if text is None:
+        text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     match = re.search(
-        rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, flags=re.M | re.S
+        rf"^## \[?{re.escape(version)}\]?(?: [^\n]*)?\n(.*?)(?=^## |^\[[^\]\n]+\]: |\Z)",
+        text,
+        flags=re.M | re.S,
     )
     if not match:
         raise SystemExit(f"CHANGELOG.md has no section for {version}")

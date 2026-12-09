@@ -68,3 +68,127 @@ def test_signed_notes_are_honest_about_smartscreen_and_name_the_key() -> None:
     assert fpr in text and "SHA256SUMS.txt.asc" in text
     assert "gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt" in release_notes.gpg_text(True, fpr)
     assert release_notes.gpg_text(False, fpr) == ""
+
+
+CHANGELOG_SAMPLE = """# Changelog
+
+## [Unreleased]
+
+## [2.2.0] - unreleased
+
+New things.
+
+### Fixed
+
+- A fix.
+
+## 2.1.0 - 2026-12-06
+
+Older things.
+
+## 2.1.10 - 2027-01-01
+
+Not 2.1.0.
+
+[Unreleased]: https://example.com/compare/v2.2.0...HEAD
+[2.2.0]: https://example.com/releases/tag/v2.2.0
+"""
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("2.2.0", "New things.\n\n### Fixed\n\n- A fix."),
+        ("2.1.0", "Older things."),
+        ("2.1.10", "Not 2.1.0."),
+    ],
+)
+def test_release_notes_contain_only_their_own_changelog_section(
+    version: str, expected: str
+) -> None:
+    assert release_notes.changelog_section(version, CHANGELOG_SAMPLE) == expected
+
+
+def test_release_notes_refuse_a_version_without_a_changelog_section() -> None:
+    with pytest.raises(SystemExit):
+        release_notes.changelog_section("9.9.9", CHANGELOG_SAMPLE)
+
+
+def test_the_real_2_2_0_section_stops_before_2_1_0() -> None:
+    section = release_notes.changelog_section("2.2.0")
+    assert section.startswith("First release from the new repository")
+    assert "\n## " not in section
+    assert "2.1.0 - 2026-12-06" not in section
+    assert "]: https://" not in section
+
+
+# ---------------------------------------------------------------------------- notarize.sh
+FAKE_NOTARYTOOL = """#!/usr/bin/env bash
+case "$1" in
+  submit)
+    case "$FAKE_RESULT" in
+      accepted) echo '{"id":"abc-123","status":"Accepted"}' ;;
+      invalid) echo '{"id":"def-456","status":"Invalid"}' ;;
+      *) echo "network error" >&2; exit 69 ;;
+    esac ;;
+  log) echo "APPLE LOG for $2" ;;
+esac
+"""
+
+
+def _bash() -> str | None:
+    import shutil
+
+    bash = shutil.which("bash")
+    if bash is None or (sys.platform == "win32" and "system32" in bash.lower()):
+        return None  # WSL's bash cannot run these Windows paths
+    return bash
+
+
+def _notarize(tmp_path: Path, result: str, mode: str = "api-key") -> tuple[int, str]:
+    import os
+    import subprocess  # nosec B404 - runs this repository's own script
+
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    tool = tmp_path / "fake-notarytool"
+    tool.write_text(FAKE_NOTARYTOOL, encoding="utf-8", newline="\n")
+    upload = tmp_path / "app.zip"
+    upload.write_bytes(b"zip")
+    env = {
+        **os.environ,
+        "FAKE_RESULT": result,
+        "NOTARY_MODE": mode,
+        "RUNNER_TEMP": str(tmp_path),
+        "APPLE_API_KEY_ID": "KEYID",
+        "APPLE_API_ISSUER_ID": "ISSUER",
+        "APPLE_ID": "dev@example.com",
+        "APPLE_TEAM_ID": "TEAM",
+        "APPLE_APP_PASSWORD": "secret",
+    }
+    script, fake = (p.as_posix() for p in (ROOT / "scripts" / "notarize.sh", tool))
+    command = [bash, "-c", f'NOTARYTOOL="bash {fake}" bash "{script}" "{upload.as_posix()}"']
+    done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60, check=False)
+    return done.returncode, done.stdout + done.stderr
+
+
+def test_notarize_accepts_only_an_accepted_submission(tmp_path: Path) -> None:
+    code, out = _notarize(tmp_path, "accepted")
+    assert code == 0, out
+    assert "Accepted" in out
+
+
+@pytest.mark.parametrize("result", ["invalid", "error"])
+def test_notarize_fails_and_shows_apples_log_when_rejected(tmp_path: Path, result: str) -> None:
+    code, out = _notarize(tmp_path, result)
+    assert code == 1, out
+    assert "did not accept" in out
+    if result == "invalid":
+        assert "APPLE LOG for def-456" in out
+
+
+def test_notarize_refuses_an_unknown_credential_mode(tmp_path: Path) -> None:
+    code, out = _notarize(tmp_path, "accepted", mode="none")
+    assert code == 1
+    assert "NOTARY_MODE" in out
