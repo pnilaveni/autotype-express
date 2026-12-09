@@ -17,6 +17,9 @@ the default run. Run explicitly with:
 
 Set ``AUTOTYPE_REQUIRE_FOCUS=1`` to fail, instead of skip, when the test window cannot take
 keyboard focus, and ``AUTOTYPE_REQUIRE_WM=1`` to fail when no window manager is running (X11).
+CI sets both where they apply, and ``scripts/ci/check_integration_results.py`` then fails the
+job for any skip except a short list of genuine platform differences, so a green job always
+means the focus and app-switch tests really ran.
 
 The focus-loss guard keeps keystrokes from reaching any other window: if focus moves away
 unexpectedly the session pauses and the test stops it.
@@ -78,6 +81,26 @@ def _macos_activate_this_app() -> None:
     except ImportError:
         return
     NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+
+
+def _macos_window(toplevel: Any) -> Any | None:
+    """The NSWindow of a Tk toplevel of this process (matched by its unique title)."""
+    try:
+        from AppKit import NSApplication  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    title = toplevel.title()
+    for window in NSApplication.sharedApplication().windows() or []:
+        if str(window.title()) == title:
+            return window
+    return None
+
+
+def _macos_window_number(toplevel: Any) -> int | None:
+    """The window number the focus tracker reports for this toplevel (CGWindowNumber)."""
+    window = _macos_window(toplevel)
+    number = int(window.windowNumber()) if window is not None else 0
+    return number if number > 0 else None
 
 
 def _macos_diagnostics() -> str:
@@ -172,6 +195,12 @@ def _activate(toplevel: Any, widget: Any) -> None:
     toplevel.lift()
     if kind == platform.MACOS:
         _macos_activate_this_app()
+        # Tk's lift() does not always bring a window in front of another window of the same
+        # process on macOS (seen on the Intel runner, leaving the other test window in front).
+        # Order this window front and make it key, as clicking its title bar would.
+        window = _macos_window(toplevel)
+        if window is not None:
+            window.makeKeyAndOrderFront_(None)
     toplevel.focus_force()
     widget.focus_set()
     if kind == platform.WINDOWS:
@@ -346,6 +375,10 @@ class Desktop:
         _settle(self.root, 0.3)  # keystrokes still in flight from a previous test
         self.widget.delete("1.0", "end")
         self.decoy_widget.delete("1.0", "end")
+        if platform.session_type() == platform.MACOS and self.main_handle is None:
+            # Know which window is the destination instead of taking whichever window of this
+            # process happens to be in front: the other test window belongs to it too.
+            self.main_handle = _macos_window_number(self.root)
         _activate(self.root, self.widget)
 
         def ours() -> bool:
