@@ -35,6 +35,9 @@ and fails unless `Get-AuthenticodeSignature` reports *Valid*.
    from the run and submit it in Partner Center; the Store signs it. It is not attached to the
    GitHub release.
 
+The listing text, privacy policy URL and certification answers are in
+[MICROSOFT-STORE.md](MICROSOFT-STORE.md).
+
 CI builds the MSIX with a placeholder identity on every push, installs it with a throwaway
 certificate on the runner and runs the app's self-test from the installed package.
 
