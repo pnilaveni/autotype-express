@@ -912,9 +912,15 @@ def test_switching_to_another_app_sends_it_no_keystrokes(backend, desktop, recor
         decoy.pid = int(pid or 0)
         leaks: list[str] = []
         lost: list[int] = []
+        switch_seconds: list[float] = []
         for _ in range(APP_SWITCHES):
             decoy.command(desktop.root, "clear", "CLEARED")
-            sample = LONG_ASCII[:120]
+            # Long enough that typing is still running when the system completes the switch: at
+            # 30 ms per key this lasts about 17 s, longer than the switch may take (FOCUSED within
+            # 10 s, then the new active window within 5 s). With a short text, a slow runner could
+            # finish typing before the switch took effect, and there would be nothing to pause.
+            # The session is stopped at the pause, so a normal run is not longer.
+            sample = LONG_ASCII * 2
             steps: dict[str, Any] = {"switched": False}
 
             def tick(
@@ -926,11 +932,14 @@ def test_switching_to_another_app_sends_it_no_keystrokes(backend, desktop, recor
                 if not steps["switched"] and len(desktop.typed()) >= 20:
                     steps["switched"] = True
                     steps["typed_at_switch"] = len(desktop.typed())
+                    started = time.monotonic()
                     ok = decoy.focus(desktop.root) and _wait_for(
                         desktop.root,
                         lambda: desktop.tracker.foreground() not in (None, desktop.main_handle),
                         5,
                     )
+                    steps["switch_seconds"] = round(time.monotonic() - started, 2)
+                    steps["done_before_switch"] = rec.done.is_set()
                     if not ok:
                         steps["switch_failed"] = True
                         session.stop()
@@ -951,7 +960,13 @@ def test_switching_to_another_app_sends_it_no_keystrokes(backend, desktop, recor
                 _skip_or_fail("this desktop does not report which window is active")
             if steps.get("switch_failed"):
                 _skip_or_fail("the other test application could not be activated on this desktop")
-            assert "leaked" in steps, "typing did not pause when the other app became active"
+            assert not steps["done_before_switch"], (
+                f"typing finished before the switch took effect ({steps['switch_seconds']} s)"
+            )
+            assert "leaked" in steps, (
+                f"typing did not pause when the other app became active {steps}"
+            )
+            switch_seconds.append(steps["switch_seconds"])
             leaks.append(steps["leaked"])
             typed = desktop.typed()
             # Everything typed into the destination is a correct prefix of the text.
@@ -960,6 +975,7 @@ def test_switching_to_another_app_sends_it_no_keystrokes(backend, desktop, recor
         record_property("app_switches", APP_SWITCHES)
         record_property("chars_in_other_app", sum(len(x) for x in leaks))
         record_property("chars_in_other_app_per_switch", json.dumps(leaks))
+        record_property("app_switch_seconds", json.dumps(switch_seconds))
         if platform.session_type() == platform.MACOS:
             assert all(x == "" for x in leaks), f"keystrokes reached the other app: {leaks!r}"
         else:
