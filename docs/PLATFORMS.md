@@ -163,7 +163,8 @@ tar -xzf AutoTypeExpress-<version>-linux-x86_64.tar.gz
 `~/.local/share/icons/hicolor/256x256/apps/autotype-express.png`.
 
 Qt needs a few common system libraries that every desktop already has. On a minimal system:
-`sudo apt install libxcb-cursor0 libxkbcommon-x11-0 libegl1 libfontconfig1`.
+`sudo apt install libgl1 libegl1 libfontconfig1 libxkbcommon-x11-0 libxcb-cursor0`.
+Without `libgl1` the app stops at start-up with `libGL.so.1: cannot open shared object file`.
 
 ### X11
 
@@ -212,3 +213,22 @@ Contributions are welcome; such a backend must keep the user's explicit approval
 See the [README](../README.md) and [Antivirus and code signing](ANTIVIRUS-AND-SIGNING.md).
 Windows needs no special permission, but it does not let a normal app type into a window that
 runs as administrator (UIPI). See [Troubleshooting](TROUBLESHOOTING.md).
+
+### Trusting a verified download
+
+Browsers mark downloaded files as coming from the internet, and SmartScreen checks marked files
+when they run. Once you have checked the SHA-256 hash against `SHA256SUMS.txt`, you can remove
+the mark from that one file instead of clicking through the warning:
+
+```powershell
+Unblock-File .\AutoTypeExpress-<version>-win64.zip
+```
+
+(or right-click the file > **Properties** > tick **Unblock** > **OK**).
+
+* **Unblock the ZIP before extracting it.** *Extract All* copies the mark to every extracted
+  file, so unblocking the ZIP afterwards does not help.
+* This trusts only that file on this PC; repeat it for each new version. It does not turn off
+  SmartScreen or your antivirus, and it needs no exclusions.
+* **Smart App Control** (Windows 11), when on, blocks unsigned apps without reputation whether or
+  not the file is unblocked.
